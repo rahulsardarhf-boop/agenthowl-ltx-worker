@@ -165,6 +165,16 @@ def mux_audio(silent_mp4: str, audio_mp3: str, out_mp4: str):
     )
 
 
+def run_async_safe(coro):
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
 def handler(event):
     inp = event.get("input", {})
     scenes = inp.get("scenes", [])
@@ -184,7 +194,7 @@ def handler(event):
             voice = sc.get("voice", "hi-IN-MadhurNeural")
             dialogue = (sc.get("dialogue") or "").strip()
             if dialogue:
-                asyncio.run(synth_voice_with_retry(dialogue, voice, audio_mp3))
+                run_async_safe(synth_voice_with_retry(dialogue, voice, audio_mp3))
                 aud_dur = probe_duration(audio_mp3)
                 target_dur = max(float(sc.get("durationSec", 6.0)), aud_dur + 0.4)
             else:
