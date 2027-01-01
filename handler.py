@@ -2,12 +2,21 @@ import base64
 import os
 import subprocess
 import tempfile
+import wave
 
+import imageio.v3 as iio
+import numpy as np
 import runpod
 import torch
 from diffusers import LTX2Pipeline
-from diffusers.pipelines.ltx2.export_utils import encode_video
-from diffusers.pipelines.ltx2.utils import DEFAULT_NEGATIVE_PROMPT, DISTILLED_SIGMA_VALUES
+from diffusers.pipelines.ltx2 import utils as ltx2_utils
+
+DEFAULT_NEG = getattr(
+    ltx2_utils,
+    "DEFAULT_NEGATIVE_PROMPT",
+    "blurry, distorted face, extra limbs, low quality, jitter, text overlay, subtitle, watermark, logo",
+)
+DISTILLED_SIGMAS = getattr(ltx2_utils, "DISTILLED_SIGMA_VALUES", None)
 
 # Store Hugging Face weights on RunPod Network Volume when mounted
 if os.path.isdir("/runpod-volume"):
@@ -55,6 +64,59 @@ def build_av_prompt(scene: dict, language: str) -> str:
     return visual
 
 
+def save_av_mp4(video_np, audio_tensor, audio_sr: int, fps: int, out_mp4: str):
+    """Write numpy video frames + float audio tensor cleanly to H.264/AAC MP4 via ffmpeg."""
+    with tempfile.TemporaryDirectory() as tdir:
+        silent_mp4 = os.path.join(tdir, "video.mp4")
+        frames = np.asarray(video_np)
+        if frames.dtype != np.uint8:
+            if frames.max() <= 1.5:
+                frames = np.clip(frames * 255.0, 0, 255).astype(np.uint8)
+            else:
+                frames = np.clip(frames, 0, 255).astype(np.uint8)
+        iio.imwrite(silent_mp4, frames, fps=fps, codec="libx264", pixelformat="yuv420p")
+
+        if audio_tensor is not None:
+            aud = audio_tensor.detach().float().cpu().numpy()
+            # Normalize shape to (samples, channels)
+            if aud.ndim == 1:
+                aud = aud[:, None]
+            elif aud.ndim == 2 and aud.shape[0] <= 2 and aud.shape[1] > 2:
+                aud = aud.T
+            pcm = np.clip(aud * 32767.0, -32768, 32767).astype(np.int16)
+            wav_path = os.path.join(tdir, "audio.wav")
+            with wave.open(wav_path, "wb") as wf:
+                wf.setnchannels(pcm.shape[1])
+                wf.setsampwidth(2)
+                wf.setframerate(int(audio_sr))
+                wf.writeframes(pcm.tobytes())
+
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-i", silent_mp4,
+                    "-i", wav_path,
+                    "-c:v", "copy",
+                    "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                    "-shortest",
+                    "-movflags", "+faststart",
+                    out_mp4,
+                ],
+                check=True,
+            )
+        else:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-i", silent_mp4,
+                    "-c:v", "copy",
+                    "-movflags", "+faststart",
+                    out_mp4,
+                ],
+                check=True,
+            )
+
+
 def render_ltx2_clip(scene: dict, language: str, out_mp4: str, width: int, height: int):
     pipe = get_pipe()
     num_frames = snap_frames_8n1(scene.get("durationSec", 6.0), FPS)
@@ -62,31 +124,34 @@ def render_ltx2_clip(scene: dict, language: str, out_mp4: str, width: int, heigh
     seed = int(scene.get("seed", -1))
     generator = torch.Generator(device="cuda").manual_seed(seed) if seed >= 0 else None
 
-    result = pipe(
+    kwargs = dict(
         prompt=prompt,
-        negative_prompt=DEFAULT_NEGATIVE_PROMPT,
+        negative_prompt=DEFAULT_NEG,
         width=width,
         height=height,
         num_frames=num_frames,
         frame_rate=float(FPS),
         num_inference_steps=STEPS,
-        sigmas=DISTILLED_SIGMA_VALUES,
         guidance_scale=1.0,
         generator=generator,
         output_type="np",
         return_dict=False,
     )
+    if DISTILLED_SIGMAS is not None:
+        kwargs["sigmas"] = DISTILLED_SIGMAS
 
-    video, audio = result[0], result[1]
-    sample_rate = getattr(getattr(pipe, "vocoder", None), "config", None)
-    audio_sr = getattr(sample_rate, "output_sampling_rate", 24000)
+    result = pipe(**kwargs)
+    video = result[0]
+    audio = result[1] if len(result) > 1 else None
+    voc_cfg = getattr(getattr(pipe, "vocoder", None), "config", None)
+    audio_sr = getattr(voc_cfg, "output_sampling_rate", 24000)
 
-    encode_video(
+    save_av_mp4(
         video[0],
-        fps=FPS,
-        audio=audio[0].float().cpu(),
-        audio_sample_rate=audio_sr,
-        output_path=out_mp4,
+        audio[0] if audio is not None else None,
+        audio_sr,
+        FPS,
+        out_mp4,
     )
 
 

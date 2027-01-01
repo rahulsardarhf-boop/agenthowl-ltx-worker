@@ -17,7 +17,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --upgrade pip && \
     pip install -r requirements.txt && \
-    python -c "import torch, torchvision; from diffusers import LTX2Pipeline; from diffusers.pipelines.ltx2.export_utils import encode_video; from diffusers.pipelines.ltx2.utils import DEFAULT_NEGATIVE_PROMPT, DISTILLED_SIGMA_VALUES; print('LTX2_IMPORT_OK', torch.__version__, torch.version.cuda)"
+    python -c "import torch, torchvision; from diffusers import LTX2Pipeline; from diffusers.pipelines.ltx2 import utils as ltx2_utils; print('LTX2_IMPORT_OK', torch.__version__, torch.version.cuda, hasattr(ltx2_utils, 'DISTILLED_SIGMA_VALUES'))"
 
 COPY handler.py .
 
