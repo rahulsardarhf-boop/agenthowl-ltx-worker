@@ -1,4 +1,4 @@
-FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
@@ -17,8 +17,8 @@ WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --upgrade pip && \
-    pip install --extra-index-url https://download.pytorch.org/whl/cu124 -r requirements.txt && \
-    python -c "import torch, torchvision; from diffusers import LTXPipeline, LTXImageToVideoPipeline; print('IMPORT_OK', torch.__version__, torchvision.__version__)"
+    pip install -r requirements.txt && \
+    python -c "import torch, torchvision; from diffusers import LTXPipeline, LTXImageToVideoPipeline; print('IMPORT_OK', torch.__version__, torchvision.__version__, torch.version.cuda)"
 
 COPY handler.py .
 
